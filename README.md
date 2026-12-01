@@ -1,5 +1,8 @@
 # SrvrUI — native desktop widget library
 
+Start with [AGENTS.md](AGENTS.md), the [host build guide](docs/host-showcase.md)
+and the [widget development skill](.agents/skills/srvrui-widget/SKILL.md).
+
 Explicit [1x/2x backing density](docs/render-density.md) keeps widget geometry
 logical and adds native 2x font coverage. Existing canvases default to 1x.
 
@@ -51,9 +54,9 @@ Normal Text and Files share its stable allocations, owned-dialog routing,
 sequential Quit and explicit accepted-work retirement. It adds no fixed window
 count and keeps allocation/transport outside the pure widgets. Read the
 [application lifecycle
-contract](https://github.com/PaulMDemers/SrvrOS/blob/main/docs/desktop-application-lifecycle.md). Current protocol v16
-supports shared connection ownership, parented dialogs and cooperative app Quit;
-`desk_app` remains the per-window interface. The single-window sequence below
+contract](https://github.com/PaulMDemers/SrvrOS/blob/main/docs/desktop-application-lifecycle.md)
+for shared connections, parented dialogs and cooperative Quit. Use the packet
+version in the matched SrvrOS checkout. `desk_app` is the per-window interface. The single-window sequence below
 is not a reason to create a new process or transport for each document. Read the
 [desktop API evolution](https://github.com/PaulMDemers/SrvrOS/blob/main/docs/desktop-api-evolution.md) for allocation budgets
 and the distinction between window growth and process/descriptor limits.
