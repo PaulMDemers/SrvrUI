@@ -1,11 +1,22 @@
 # Standalone SrvrUI and the macOS showcase
 
-The first host target is macOS ARM64. Linux and Windows remain planned and
-untested. This ports the widget library, not the SrvrOS kernel, compositor,
-desktop services or applications. Silver, Aero and Aqua use the same controls,
+The first native showcase target is macOS ARM64. The standalone core also
+builds on Linux. SDL3 showcase acceptance is tracked separately for each host.
+The standalone package contains the widget library and its host adapter. Silver, Aero and Aqua use the same controls,
 software drawing and font atlas as SrvrOS.
 
-## Build and run
+## Core-only build
+
+Use a C11 compiler, CMake and Python 3 to build and test the portable core
+from the SrvrUI root. This build needs neither SDL3 nor a SrvrOS checkout.
+
+```sh
+cmake -S . -B build-core -DSRVRUI_BUILD_SDL3=OFF -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-core --parallel 4
+ctest --test-dir build-core --output-on-failure
+```
+
+## Build and run the showcase
 
 Requirements: C11 compiler, CMake (3.16+ for SrvrUI; use a current version for
 building SDL), Python 3 for tests, and SDL3 3.2+ with its CMake package. The tested
