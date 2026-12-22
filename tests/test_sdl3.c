@@ -1,5 +1,6 @@
 /* End-to-end adapter checks: real SDL window/clipboard, synthetic SDL events. */
 #include "../adapters/sdl3/srvrui_sdl3.h"
+#include <SDL3/SDL_main.h>
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -29,7 +30,8 @@ static struct desk_action wheel(struct srvrui_sdl3 *h, float y, SDL_MouseWheelDi
     e.wheel.mouse_x=30*h->coordinate_scale; e.wheel.mouse_y=90*h->coordinate_scale;
     e.wheel.y=y; e.wheel.direction=direction; return srvrui_sdl3_event(h,&e);
 }
-int main(void) {
+int main(int argc,char **argv) {
+    (void)argc; (void)argv;
     assert(SDL_Init(SDL_INIT_VIDEO));
     SDL_Window *w=SDL_CreateWindow("SrvrUI test",240,200,SDL_WINDOW_HIDDEN); assert(w);
     char *saved=SDL_GetClipboardText(); assert(saved);

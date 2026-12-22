@@ -12,7 +12,11 @@ if [ ! -f "$archive" ]; then
         -o "$archive.part"
     mv "$archive.part" "$archive"
 fi
-actual=$(shasum -a 256 "$archive" | cut -d ' ' -f 1)
+if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum "$archive" | cut -d ' ' -f 1)
+else
+    actual=$(shasum -a 256 "$archive" | cut -d ' ' -f 1)
+fi
 if [ "$actual" != "$digest" ]; then echo "SDL3 archive checksum mismatch" >&2; exit 1; fi
 if [ ! -d "$output/SDL3-3.4.12" ]; then tar -xzf "$archive" -C "$output"; fi
 cmake -S "$output/SDL3-3.4.12" -B "$output/sdl-build" \

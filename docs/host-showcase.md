@@ -1,14 +1,18 @@
-# Standalone SrvrUI and the macOS showcase
+# Standalone SrvrUI and the native showcase
 
-The first native showcase target is macOS ARM64. The standalone core also
-builds on Linux. SDL3 showcase acceptance is tracked separately for each host.
+Native showcase builds have been verified on macOS ARM64, Windows x64 and
+Ubuntu under WSLg. SDL3 showcase acceptance is tracked separately for each host.
 The standalone package contains the widget library and its host adapter. Silver, Aero and Aqua use the same controls,
 software drawing and font atlas as SrvrOS.
 
+[Linux and WSLg build instructions](#linux-and-wslg)
+
+[Windows x64 build instructions](#windows-x64)
+
 ## Core-only build
 
-Use a C11 compiler, CMake and Python 3 to build and test the portable core
-from the SrvrUI root. This build needs neither SDL3 nor a SrvrOS checkout.
+Use a C11 compiler, CMake 3.16+ (3.21+ on Windows) and Python 3.9+ for tests
+to build and test the portable core from the SrvrUI root. This build needs neither SDL3 nor a SrvrOS checkout.
 
 ```sh
 cmake -S . -B build-core -DSRVRUI_BUILD_SDL3=OFF -DCMAKE_BUILD_TYPE=Debug
@@ -18,8 +22,8 @@ ctest --test-dir build-core --output-on-failure
 
 ## Build and run the showcase
 
-Requirements: C11 compiler, CMake (3.16+ for SrvrUI; use a current version for
-building SDL), Python 3 for tests, and SDL3 3.2+ with its CMake package. The tested
+Requirements: C11 compiler, CMake 3.16+ (3.21+ on Windows), Python 3.9+ for
+tests, and SDL3 3.2+ with its CMake package. Use a current CMake for SDL. The tested
 host uses Xcode Clang 21, CMake 4.4.0 and SDL3 3.4.12 on macOS 26.6.2 ARM64.
 No OS checkout, cross compiler, VM, system fonts or runtime font parser is needed.
 
@@ -51,6 +55,125 @@ and builds/installs under the given directory. Configuration never downloads
 dependencies. Normal compilation uses the checked-in atlas; regeneration alone
 requires the Pillow/FreeType versions recorded in [font provenance](../assets/fonts/README.md).
 
+## Linux and WSLg
+
+On Ubuntu 26.04 under WSL2 with WSLg, install the system dependencies and
+build from the SrvrUI root.
+
+```sh
+sudo apt-get update
+sudo apt-get install build-essential cmake python3 pkg-config libsdl3-dev libdecor-0-plugin-1-cairo curl
+cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release
+cmake --build build-linux --parallel 4
+ctest --test-dir build-linux --output-on-failure
+cmake --install build-linux --prefix "$PWD/build-linux/install"
+SDL_VIDEO_DRIVER=x11 ./build-linux/install/bin/showcase
+```
+
+This WSLg defaults to X11 through XWayland. With WSLg 1.0.79 and Ubuntu's
+SDL 3.4.2, forcing Wayland failed at SDL_StartTextInput because
+zwp_text_input_v3 was unavailable. Set SDL_VIDEO_DRIVER=x11 as a fallback.
+For Wayland use pinned SDL 3.4.12.
+
+```sh
+sh tools/bootstrap-sdl3.sh "$HOME/.cache/srvrui/sdl3-3.4.12"
+cmake -S . -B build-linux-pinned -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$HOME/.cache/srvrui/sdl3-3.4.12/install"
+cmake --build build-linux-pinned --parallel 4
+ctest --test-dir build-linux-pinned --output-on-failure
+cmake --install build-linux-pinned --prefix "$PWD/build-linux-pinned/install"
+SDL_VIDEO_DRIVER=wayland ./build-linux-pinned/install/bin/showcase
+SDL_VIDEO_DRIVER=x11 ./build-linux-pinned/install/bin/showcase
+SDL_VIDEO_DRIVER=wayland ./build-linux-pinned/install/bin/showcase --smoke build-linux-pinned/native-review
+```
+
+Smoke and trace print the selected driver. For WSLg Mesa acceleration
+warnings, try `LIBGL_ALWAYS_SOFTWARE=1`.
+
+Ubuntu 26.04.1 x64 WSLg verification used GCC 15.2 and CMake 4.2.3.
+System SDL Debug and Release and pinned Release each passed 11/11 CTest
+checks. Installed CMake consumers were verified. All eight X11 and pinned
+Wayland captures matched Windows byte-for-byte. GUI automation checked
+editor key entry, Ctrl+Z, list selection and typeahead on system X11;
+collection focus and typeahead also passed on pinned Wayland. Physical
+Linux hardware remains unverified.
+
+## Windows x64
+
+Use native Windows CMake 3.21 or newer, Python 3.9 or newer for tests, and an x64
+compiler. Visual Studio 2022 (generator `Visual Studio 17 2022`) or a
+compatible newer CMake with Visual Studio 2026 (generator
+`Visual Studio 18 2026`) can build the MSVC configuration. For MinGW use
+MSYS2 MinGW64 GCC and native Windows CMake and Ninja. Keep compiler and SDL
+flavors matched. Run these commands from the SrvrUI root in PowerShell.
+
+The bootstrap is explicit and downloads the official SDL3 3.4.12 archive
+with a pinned SHA-256. Configuration itself never downloads dependencies.
+Choose one flavor per build directory.
+
+Use Developer PowerShell for Visual Studio. Put native Windows CMake
+ahead of POSIX CMake on PATH and check `Get-Command cmake`. The devkitPro
+POSIX CMake cannot generate Visual Studio projects.
+
+### Visual Studio
+
+```powershell
+cmake -DSDL_FLAVOR=VC -P tools/bootstrap-sdl3-windows.cmake
+$sdl = "$($PWD.Path)/build/deps/VC/SDL3-3.4.12/cmake"
+cmake -S . -B build-vs -G "Visual Studio 18 2026" -A x64 "-DSDL3_DIR=$sdl"
+cmake --build build-vs --config Release --parallel 4
+ctest --test-dir build-vs -C Release --output-on-failure
+Start-Process -FilePath .\build-vs\Release\showcase.exe -Wait
+cmake --install build-vs --config Release --prefix "$($PWD.Path)/build-vs/install"
+```
+
+For VS 2022 substitute its generator name. Use a CMake version supporting
+the selected generator.
+
+### MSYS2 MinGW64
+
+Use a MinGW64 environment with GCC on PATH and native Windows CMake and
+Ninja available. In the MSYS2 MinGW64 shell use Windows paths for native
+CMake arguments, or run the following PowerShell commands with
+`C:\msys64\mingw64\bin` on PATH. Adjust that prefix for your installation.
+
+```powershell
+$env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
+cmake -DSDL_FLAVOR=mingw -P tools/bootstrap-sdl3-windows.cmake
+$sdl = "$($PWD.Path)/build/deps/mingw/SDL3-3.4.12/cmake"
+cmake -S . -B build-mingw -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=C:/msys64/mingw64/bin/gcc.exe "-DSDL3_DIR=$sdl"
+cmake --build build-mingw --parallel 4
+ctest --test-dir build-mingw --output-on-failure
+Start-Process -FilePath .\build-mingw\showcase.exe -Wait
+cmake --install build-mingw --prefix "$($PWD.Path)/build-mingw/install"
+```
+
+Both builds stage the SDL DLL beside the executable and install it in bin.
+For native smoke, select the Windows driver and wait for each installed
+GUI process to finish.
+
+```powershell
+$env:SDL_VIDEO_DRIVER = 'windows'
+Start-Process -FilePath .\build-vs\install\bin\showcase.exe -ArgumentList '--smoke build-vs/native-review' -Wait
+Start-Process -FilePath .\build-vs\install\bin\showcase.exe -ArgumentList '--density 2 --smoke build-vs/native-review-2x' -Wait
+Remove-Item Env:SDL_VIDEO_DRIVER
+```
+
+Use the corresponding build-mingw/install/bin path for MinGW. CTest uses
+SDL_VIDEO_DRIVER=dummy for deterministic adapter and showcase checks. Native
+Windows driver smoke exercises the actual window and presentation path with
+synthetic events. Physical input acceptance remains separate.
+
+Windows x64 verification used VS 2026 Build Tools (MSVC 19.51), MSYS2
+MinGW64 GCC 16.2, CMake 4.3.1 and SDL3 3.4.12. Debug and Release CTest
+passed 11/11 for both toolchains. Core-only MSVC Release passed 8/8.
+An installed CMake package consumer built and ran with both toolchains.
+Installed native Windows smoke passed at 1x and 2x for both compilers,
+with all eight captures byte-identical between compilers. Windows GUI
+automation verified Aqua selection, checkbox, Notes text entry and Ctrl+Z
+on MSVC. A temporary dummy-driver fixture simulated 125%, 150%, 175% and
+200% display scales. Physical multi-monitor behavior was not verified.
+
 ## Try the showcase
 
 Select an appearance, toggle the option, drag or arrow-key the slider, edit Notes,
@@ -59,8 +182,10 @@ or Space activates buttons. Control/Command-A/C/X/V/Z and Shift-Command-Z select
 copy, cut, paste, undo and redo. Native committed UTF-8 and dead keys are separate
 from physical key events. Type in a focused collection to use its typeahead.
 
-Resize between the default 900×650 and minimum 420×500 layout. The narrower
-layout stacks Notes above the collection. Themes retain text/selection, control
+Resize between the default 900×650 and minimum 420×500 logical layouts.
+Windows scales initial and minimum window sizes by display content scale.
+The narrower layout stacks Notes above the collection.
+Themes retain text/selection, control
 values and scroll position; resizing retains model state while clamping viewports.
 Focus loss, resize and cancellation disarm capture. Failed inserts retain text,
 selection and undo history. Notes have a 2047-byte UTF-8 capacity.
@@ -123,7 +248,8 @@ Standalone CTest covers actual widget/edit/text/UI/theme regressions, an archive
 dependency boundary check, and SDL adapter event/clipboard/resize/format checks.
 In a matched OS checkout it additionally compares the three shared headers.
 Tests keep assertions enabled in Release. Dummy-backend tests are deterministic
-adapter checks; native Cocoa operation is a separate acceptance activity.
+adapter checks. Native Cocoa and Windows operation are separate acceptance
+activities.
 
 ```sh
 cmake -S . -B build-sanitize -DCMAKE_BUILD_TYPE=Debug -DSRVRUI_SANITIZE=ON

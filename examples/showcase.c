@@ -1,5 +1,6 @@
 /* SrvrUI host showcase. The application owns all state and the SDL event loop. */
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
 #include <srvros/desk_ui.h>
 #include "srvrui_sdl3.h"
 #include <stdio.h>
@@ -9,7 +10,7 @@
 enum { SILVER=1, AERO, AQUA, CHECK, SLIDER, EDIT, LIST, BUTTON };
 struct app {
     SDL_Window *window;
-    FILE *trace;
+    SDL_IOStream *trace;
     struct srvrui_sdl3 host;
     struct desk_ui ui;
     struct desk_theme theme;
@@ -108,12 +109,20 @@ static void action(struct app *a,struct desk_action r) {
     else if(r.id==EDIT && (r.flags&DESK_WIDGET_CHANGED))
         snprintf(a->status,sizeof(a->status),"Notes: %zu / 2047 bytes.",a->text.length);
 }
+static int scaled_size(int logical,float scale) {
+    return (int)SDL_ceil((double)logical*scale);
+}
+static bool set_minimum(SDL_Window *window,float scale) {
+    return SDL_SetWindowMinimumSize(window,scaled_size(420,scale),scaled_size(500,scale));
+}
 static int init(struct app *a) {
     memset(a,0,sizeof(*a));
     if(!SDL_Init(SDL_INIT_VIDEO)) return -1;
-    a->window=SDL_CreateWindow("SrvrUI showcase",900,650,SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    float display_scale=SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
+    if(display_scale<=0) display_scale=1;
+    a->window=SDL_CreateWindow("SrvrUI showcase",scaled_size(900,display_scale),
+        scaled_size(650,display_scale),SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if(!a->window) return -1;
-    if(!SDL_SetWindowMinimumSize(a->window,420,500)) return -1;
     desk_ui_init(&a->ui);
     if(desk_theme_configure_style(&a->theme,0,0,1,16) ||
        desk_text_buffer_init(&a->text,a->text_data,a->text_history,sizeof(a->text_data)) ||
@@ -131,45 +140,65 @@ static int init(struct app *a) {
        desk_ui_add(&a->ui,BUTTON,DESK_CONTROL_BUTTON,&a->button,"Try action")) return -1;
     snprintf(a->status,sizeof(a->status),"Ready to explore.");
     if(srvrui_sdl3_init(&a->host,a->window,&a->ui)<0) return -1;
+    if(!set_minimum(a->window,a->host.coordinate_scale)) return -1;
     layout(a); return srvrui_sdl3_sync_text_input(&a->host);
 }
 static void close_app(struct app *a) { srvrui_sdl3_destroy(&a->host); if(a->window) SDL_DestroyWindow(a->window); SDL_Quit(); }
 static int save_ppm(struct app *a,const char *path) {
-    FILE *f=fopen(path,"wb"); if(!f) return -1;
+    SDL_IOStream *f=SDL_IOFromFile(path,"wb"); if(!f) return -1;
     struct desk_canvas *c=&a->host.canvas;
-    fprintf(f,"P6\n%d %d\n255\n",desk_canvas_pixel_width(c),desk_canvas_pixel_height(c));
-    for(int y=0;y<desk_canvas_pixel_height(c);y++) for(int x=0;x<desk_canvas_pixel_width(c);x++) {
-        uint32_t p=c->pixels[y*c->stride+x]; unsigned char rgb[3]={(unsigned char)(p>>16),(unsigned char)(p>>8),(unsigned char)p};
-        if(fwrite(rgb,1,3,f)!=3) { fclose(f); return -1; }
+    int width=desk_canvas_pixel_width(c), height=desk_canvas_pixel_height(c);
+    unsigned char *row=SDL_malloc((size_t)width*3);
+    int failed=!row || SDL_IOprintf(f,"P6\n%d %d\n255\n",width,height)==0;
+    for(int y=0;!failed && y<height;y++) {
+        for(int x=0;x<width;x++) {
+            uint32_t p=c->pixels[y*c->stride+x];
+            row[x*3]=(unsigned char)(p>>16); row[x*3+1]=(unsigned char)(p>>8); row[x*3+2]=(unsigned char)p;
+        }
+        if(SDL_WriteIO(f,row,(size_t)width*3)!=(size_t)width*3) failed=1;
     }
-    return fclose(f);
+    SDL_free(row);
+    if(!SDL_CloseIO(f)) failed=1;
+    return failed?-1:0;
 }
 static void trace_geometry(struct app *a,const char *reason) {
     int w=0,h=0,pw=0,ph=0;
     SDL_GetWindowSize(a->window,&w,&h); SDL_GetWindowSizeInPixels(a->window,&pw,&ph);
-    fprintf(a->trace,"%s window=%dx%d pixels=%dx%d canvas=%dx%d display_scale=%.3f density=%.3f coordinate_scale=%.3f\n",
+    SDL_IOprintf(a->trace,"%s window=%dx%d pixels=%dx%d canvas=%dx%d display_scale=%.3f density=%.3f coordinate_scale=%.3f\n",
         reason,w,h,pw,ph,a->host.canvas.width,a->host.canvas.height,
         SDL_GetWindowDisplayScale(a->window),SDL_GetWindowPixelDensity(a->window),a->host.coordinate_scale);
 }
 static struct desk_action dispatch(struct app *a,SDL_Event *e) {
     int capture_before=a->ui.capture;
-    struct desk_action r=srvrui_sdl3_event(&a->host,e); action(a,r);
+    struct desk_action r=srvrui_sdl3_event(&a->host,e);
+    if(r.flags&SRVRUI_SDL3_ERROR) {
+        char error[512]; SDL_strlcpy(error,SDL_GetError(),sizeof(error));
+        fprintf(stderr,"SDL event %u video=%s: %s\n",e->type,SDL_GetCurrentVideoDriver(),error);
+    }
+    if(e->type==SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED && (r.flags&SRVRUI_SDL3_LAYOUT) &&
+       !set_minimum(a->window,a->host.coordinate_scale)) {
+        fprintf(stderr,"Window minimum size: %s\n",SDL_GetError());
+        r.flags|=SRVRUI_SDL3_ERROR;
+    }
+    action(a,r);
     if(a->trace) {
         if(e->type==SDL_EVENT_MOUSE_BUTTON_DOWN || e->type==SDL_EVENT_MOUSE_BUTTON_UP)
-            fprintf(a->trace,"button type=%u x=%.2f y=%.2f button=%u capture=%d->%d action=%u flags=0x%x slider=%d text_length=%zu\n",
-                e->type,e->button.x,e->button.y,e->button.button,capture_before,a->ui.capture,r.id,r.flags,a->slider.value,a->text.length);
+            SDL_IOprintf(a->trace,"button type=%u x=%.2f y=%.2f button=%u capture=%d->%d action=%u flags=0x%x slider=%d text_length=%u\n",
+                e->type,e->button.x,e->button.y,e->button.button,capture_before,a->ui.capture,r.id,r.flags,a->slider.value,(unsigned)a->text.length);
         else if(e->type==SDL_EVENT_MOUSE_MOTION)
-            fprintf(a->trace,"motion x=%.2f y=%.2f state=0x%x capture=%d->%d action=%u flags=0x%x slider=%d text_length=%zu\n",
-                e->motion.x,e->motion.y,e->motion.state,capture_before,a->ui.capture,r.id,r.flags,a->slider.value,a->text.length);
+            SDL_IOprintf(a->trace,"motion x=%.2f y=%.2f state=0x%x capture=%d->%d action=%u flags=0x%x slider=%d text_length=%u\n",
+                e->motion.x,e->motion.y,e->motion.state,capture_before,a->ui.capture,r.id,r.flags,a->slider.value,(unsigned)a->text.length);
         if(r.flags&SRVRUI_SDL3_LAYOUT) trace_geometry(a,"resize");
-        fflush(a->trace);
+        SDL_FlushIO(a->trace);
     }
     return r;
 }
 static int click(struct app *a,struct desk_rect r) {
     SDL_Event e; memset(&e,0,sizeof(e)); e.type=SDL_EVENT_MOUSE_BUTTON_DOWN;
     e.button.windowID=SDL_GetWindowID(a->window); e.button.button=SDL_BUTTON_LEFT; e.button.x=(r.x+r.w/2)*a->host.coordinate_scale; e.button.y=(r.y+r.h/2)*a->host.coordinate_scale;
-    dispatch(a,&e); e.type=SDL_EVENT_MOUSE_BUTTON_UP; return (dispatch(a,&e).flags&SRVRUI_SDL3_ERROR)?-1:0;
+    if(dispatch(a,&e).flags&SRVRUI_SDL3_ERROR) return -1;
+    e.type=SDL_EVENT_MOUSE_BUTTON_UP;
+    return (dispatch(a,&e).flags&SRVRUI_SDL3_ERROR)?-1:0;
 }
 static int smoke(struct app *a,const char *dir) {
     if(!SDL_CreateDirectory(dir)) { fprintf(stderr,"Smoke check failed at line %d\n",__LINE__); return -1; }
@@ -200,17 +229,20 @@ static int smoke(struct app *a,const char *dir) {
     memset(&e,0,sizeof(e)); e.type=SDL_EVENT_KEY_DOWN; e.key.windowID=SDL_GetWindowID(a->window); e.key.scancode=SDL_SCANCODE_Z; e.key.mod=SDL_KMOD_CTRL; dispatch(a,&e);
     if(a->text.length!=length) { fprintf(stderr,"Smoke check failed at line %d\n",__LINE__); return -1; }
     int previous_width=a->host.canvas.width;
-    SDL_SetWindowSize(a->window,420,500); SDL_SyncWindow(a->window);
-    memset(&e,0,sizeof(e)); e.type=SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED; e.window.windowID=SDL_GetWindowID(a->window); e.window.data1=420; e.window.data2=500;
+    int compact_w=scaled_size(420,a->host.coordinate_scale);
+    int compact_h=scaled_size(500,a->host.coordinate_scale);
+    if(!SDL_SetWindowSize(a->window,compact_w,compact_h)) return -1;
+    (void)SDL_SyncWindow(a->window);
+    memset(&e,0,sizeof(e)); e.type=SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED; e.window.windowID=SDL_GetWindowID(a->window); e.window.data1=compact_w; e.window.data2=compact_h;
     if(dispatch(a,&e).flags&SRVRUI_SDL3_ERROR) { fprintf(stderr,"Smoke check failed at line %d\n",__LINE__); return -1; }
     char path[1024]; if(snprintf(path,sizeof(path),"%s/showcase-compact.ppm",dir) >= (int)sizeof(path)) { fprintf(stderr,"Smoke check failed at line %d\n",__LINE__); return -1; }
-    if(a->host.canvas.width>=previous_width || a->host.canvas.width<1 || a->host.canvas.height<1) { fprintf(stderr,"Smoke check failed at line %d\n",__LINE__); return -1; }
+    if(a->host.canvas.width>=previous_width || a->host.canvas.width<420 || a->host.canvas.height<500) { fprintf(stderr,"Smoke check failed at line %d\n",__LINE__); return -1; }
     memset(&e,0,sizeof(e)); e.type=SDL_EVENT_MOUSE_WHEEL; e.wheel.windowID=SDL_GetWindowID(a->window); e.wheel.mouse_x=(a->list.frame.x+30)*a->host.coordinate_scale; e.wheel.mouse_y=(a->list.frame.y+30)*a->host.coordinate_scale; e.wheel.y=-2; dispatch(a,&e);
     scroll=a->list.scroll.offset; if(scroll<=0) { fprintf(stderr,"Smoke check failed at line %d\n",__LINE__); return -1; }
     anchor=a->text.anchor; caret=a->text.caret;
     if(click(a,a->themes[0].button.frame)<0 || a->style!=0 || a->list.scroll.offset!=scroll || a->text.anchor!=anchor || a->text.caret!=caret) { fprintf(stderr,"Smoke check failed at line %d\n",__LINE__); return -1; }
     if(paint(a)<0 || save_ppm(a,path)<0) { fprintf(stderr,"Smoke check failed at line %d\n",__LINE__); return -1; }
-    puts("Smoke passed; wrote showcase-{Silver,Aero,Aqua,compact}.ppm"); return 0;
+    printf("Smoke passed; wrote showcase-{Silver,Aero,Aqua,compact}.ppm (video=%s)\n",SDL_GetCurrentVideoDriver()); return 0;
 }
 int main(int argc,char **argv) {
     const char *smoke_path=NULL,*trace_path=NULL;unsigned density=1;
@@ -223,7 +255,13 @@ int main(int argc,char **argv) {
     if(smoke_path && trace_path)return 2;
     struct app a; if(init(&a)<0) { fprintf(stderr,"SDL showcase init: %s\n",SDL_GetError()); close_app(&a); return 1; }
     if(srvrui_sdl3_set_density(&a.host,density)<0) { fprintf(stderr,"SDL showcase density: %s\n",SDL_GetError());close_app(&a);return 1; }
-    if(trace_path) { a.trace=fopen(trace_path,"w"); if(!a.trace) { perror("trace"); close_app(&a); return 1; } trace_geometry(&a,"init"); fflush(a.trace); }
+    if(trace_path) {
+        a.trace=SDL_IOFromFile(trace_path,"wb");
+        if(!a.trace) { fprintf(stderr,"trace: %s\n",SDL_GetError()); close_app(&a); return 1; }
+        trace_geometry(&a,"init");
+        SDL_IOprintf(a.trace,"video=%s\n",SDL_GetCurrentVideoDriver());
+        SDL_FlushIO(a.trace);
+    }
     if(smoke_path) { int result=smoke(&a,smoke_path); close_app(&a); return result<0; }
     int running=1, dirty=1, failed=0;
     while(running) {
@@ -232,6 +270,6 @@ int main(int argc,char **argv) {
         do { struct desk_action r=dispatch(&a,&e); if(r.flags&SRVRUI_SDL3_QUIT) running=0; if(r.flags&SRVRUI_SDL3_ERROR) { running=0; failed=1; break; } if(r.flags || e.type==SDL_EVENT_WINDOW_EXPOSED) dirty=1; } while(SDL_PollEvent(&e));
     }
     if(failed) fprintf(stderr,"SDL showcase error: %s\n",SDL_GetError());
-    if(a.trace && fclose(a.trace)) failed=1;
+    if(a.trace && !SDL_CloseIO(a.trace)) { fprintf(stderr,"trace close: %s\n",SDL_GetError()); failed=1; }
     close_app(&a); return failed;
 }

@@ -1,3 +1,6 @@
 # Preserve the upstream font license verbatim, including its original spacing.
 assets/fonts/LICENSE-DejaVu.txt -whitespace
 assets/licenses/LICENSE-SDL.txt -whitespace
+
+# Shell scripts must run in POSIX environments on any checkout.
+*.sh text eol=lf

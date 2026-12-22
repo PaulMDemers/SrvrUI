@@ -7,7 +7,7 @@ Explicit [1x/2x backing density](docs/render-density.md) keeps widget geometry
 logical and adds native 2x font coverage. Existing canvases default to 1x.
 
 The portable core and optional SDL3 adapter now have a standalone CMake build.
-See [the host guide](docs/host-showcase.md) for the macOS showcase, reproducible
+See [the host guide](docs/host-showcase.md) for macOS, Windows and Linux WSLg showcases, reproducible
 SDL3 dependency, embedding contract, tests and current platform limits.
 
 The new desktop's shared controls live here. Files, Text and subsequent native

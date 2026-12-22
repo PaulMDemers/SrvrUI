@@ -1,7 +1,16 @@
 cmake_minimum_required(VERSION 3.16)
 project(SrvrUI LANGUAGES C)
+if(WIN32)
+    # MSVC C11 feature detection and independent runtime staging (CMP0112).
+    cmake_minimum_required(VERSION 3.21)
+endif()
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
+
+if(MSVC)
+    # Source strings and glyph regression fixtures are UTF-8 on every host.
+    add_compile_options(/utf-8)
+endif()
 
 # Portable controls. OS-specific battery, listing, file search and menu models
 # are intentionally excluded until their protocols have a portable boundary.
@@ -38,8 +47,19 @@ if(SRVRUI_BUILD_SDL3)
     if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
         target_compile_options(srvrui_sdl3 PRIVATE -Wall -Wextra -Werror)
     endif()
-    add_executable(showcase examples/showcase.c)
+    add_executable(showcase WIN32 examples/showcase.c)
     target_link_libraries(showcase PRIVATE srvrui_sdl3)
+    if(WIN32 AND TARGET SDL3::SDL3-shared)
+        # Both executables share the runtime directory. Stage the DLL once,
+        # including when only the adapter test is requested.
+        add_custom_target(srvrui_sdl3_runtime
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:showcase>"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:SDL3::SDL3-shared>" "$<TARGET_FILE_DIR:showcase>"
+            VERBATIM)
+        add_dependencies(showcase srvrui_sdl3_runtime)
+        install(FILES "$<TARGET_FILE:SDL3::SDL3-shared>" DESTINATION ${CMAKE_INSTALL_BINDIR})
+    endif()
     if(APPLE)
         add_executable(SrvrUIShowcase MACOSX_BUNDLE examples/showcase.c)
         target_sources(SrvrUIShowcase PRIVATE assets/fonts/LICENSE-DejaVu.txt assets/licenses/LICENSE-SDL.txt)
@@ -74,30 +94,42 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    if(MSVC)
+        # /UNDEBUG conflicts with the generator's /DNDEBUG (warning D9025).
+        add_compile_options("/FI${CMAKE_CURRENT_SOURCE_DIR}/tests/enable_assertions.h")
+    elseif(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+        add_compile_options(-UNDEBUG)
+    endif()
     foreach(name IN ITEMS widgets widget_text widget_edit widget_ui widget_theme density)
         add_executable(test_${name} tests/test_${name}.c)
         target_link_libraries(test_${name} PRIVATE srvrui)
-        if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
-            target_compile_options(test_${name} PRIVATE -UNDEBUG)
-        endif()
         add_test(NAME ${name} COMMAND test_${name})
     endforeach()
     if(SRVRUI_BUILD_SDL3)
         add_executable(test_sdl3 tests/test_sdl3.c)
         target_link_libraries(test_sdl3 PRIVATE srvrui_sdl3)
+        if(TARGET srvrui_sdl3_runtime)
+            add_dependencies(test_sdl3 srvrui_sdl3_runtime)
+        endif()
         if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
-            target_compile_options(test_sdl3 PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+            target_compile_options(test_sdl3 PRIVATE -Wall -Wextra -Werror)
         endif()
         add_test(NAME sdl3_adapter COMMAND test_sdl3)
-        set_tests_properties(sdl3_adapter PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
         add_test(NAME showcase_smoke COMMAND showcase --smoke ${CMAKE_CURRENT_BINARY_DIR}/review)
-        set_tests_properties(showcase_smoke PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
         add_test(NAME showcase_density2 COMMAND showcase --density 2 --smoke ${CMAKE_CURRENT_BINARY_DIR}/review-2x)
-        set_tests_properties(showcase_density2 PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
+        set_tests_properties(sdl3_adapter showcase_smoke showcase_density2
+            PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
     endif()
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    if(MSVC)
+        get_filename_component(msvc_bin "${CMAKE_LINKER}" DIRECTORY)
+        find_program(SRVRUI_DUMPBIN dumpbin HINTS "${msvc_bin}" REQUIRED)
+        set(symbol_tool --dumpbin "${SRVRUI_DUMPBIN}")
+    else()
+        set(symbol_tool --nm "${CMAKE_NM}")
+    endif()
     add_test(NAME widget_boundary COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_widget_boundary.py $<TARGET_FILE:srvrui> --nm ${CMAKE_NM})
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_widget_boundary.py $<TARGET_FILE:srvrui> ${symbol_tool})
     # In a matched OS checkout, catch drift in the shared contract snapshots.
     set(os_shared "${CMAKE_CURRENT_SOURCE_DIR}/../../shared/include/srvros")
     if(EXISTS "${os_shared}/key_event.h")

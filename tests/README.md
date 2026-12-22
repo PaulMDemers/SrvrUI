@@ -8,6 +8,7 @@ also compared automatically when the OS tree is present.
 
 `test_sdl3.c` is the adapter-specific fixture. It creates a real SDL window and
 injects typed SDL events into the same dispatch function used by the showcase.
-CTest uses SDL's dummy backend. Cocoa/manual checks remain separate evidence.
+CTest uses SDL's dummy backend. Native Cocoa, Windows and WSLg driver smoke and GUI checks remain separate
+evidence. Synthetic events do not establish physical input acceptance.
 Clipboard text is saved/restored by this fixture, and all allocations/window
 resources are retired on the successful path. Assertions are enabled in Release.
