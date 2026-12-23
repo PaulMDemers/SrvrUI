@@ -16,6 +16,9 @@ struct srvrui_sdl3 {
     float coordinate_scale;
     double wheel_x, wheel_y;
     int down, composing;
+    char *preedit;
+    void *text_state;
+    int preedit_start, preedit_length;
     int text_active, text_focus; /* Focused control index, or -1. */
 };
 /* SDL video and window creation remain with the caller. */
@@ -28,5 +31,7 @@ void srvrui_sdl3_destroy(struct srvrui_sdl3 *host);
 struct desk_action srvrui_sdl3_event(struct srvrui_sdl3 *host, const SDL_Event *event);
 /* Call after application-driven focus/layout changes. */
 int srvrui_sdl3_sync_text_input(struct srvrui_sdl3 *host);
+/* Draw after the application UI, before presenting. */
+void srvrui_sdl3_draw_preedit(struct srvrui_sdl3 *host, const struct desk_theme *theme);
 int srvrui_sdl3_present(struct srvrui_sdl3 *host);
 #endif

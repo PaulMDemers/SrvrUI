@@ -9,6 +9,13 @@ logical and adds native 2x font coverage. Existing canvases default to 1x.
 The portable core and optional SDL3 adapter now have a standalone CMake build.
 See [the host guide](docs/host-showcase.md) for macOS, Windows and Linux WSLg showcases, reproducible
 SDL3 dependency, embedding contract, tests and current platform limits.
+The [host service table](docs/host-showcase.md#host-services) separates native
+window controls, file selection, preedit and focus announcements by platform.
+
+The [.NET MAUI control comparison](docs/maui-comparison.md) maps each catalog
+entry to portable SrvrUI APIs and explains what the application must supply.
+The [phased implementation plan](docs/maui-implementation-plan.md) starts
+with reusable layout and composition in the SDL3 showcase.
 
 The new desktop's shared controls live here. Files, Text and subsequent native
 apps should use and extend this library rather than maintain private controls.
@@ -26,7 +33,22 @@ asynchronous browse/cancel ownership while the picker widget remains pure.
 | Need | Shared API | Application example |
 | --- | --- | --- |
 | Theme, labels, buttons, scrollbars | `desk_widgets.h` | Every native app |
-| Rows/columns and focus/capture routing | `desk_flow.h`, `desk_ui.h` | Files, Clock |
+| Horizontal and vertical stacks, titled panels | [`desk_layout.h`](include/srvros/desk_layout.h) | SDL3 showcase |
+| Grid tracks, spans and wrapped labels | [`desk_grid.h`](include/srvros/desk_grid.h) | [Settings form](examples/settings.c) |
+| Two panes, overlays and wrapping action rows | [`desk_adaptive.h`](include/srvros/desk_adaptive.h) | Default showcase and Settings |
+| Scrollable layout and clipped input | [`desk_viewport.h`](include/srvros/desk_viewport.h) | Settings form |
+| Switch, stepper, fixed-point conversion and activity indicator | [`desk_form.h`](include/srvros/desk_form.h) | Settings form |
+| Image buttons and styled text runs | [`desk_content.h`](include/srvros/desk_content.h) | Clear profile name and session note |
+| Item, date and time fields | [`desk_picker_field.h`](include/srvros/desk_picker_field.h) | Backup schedule |
+| Accessible control properties | [`desk_semantics.h`](include/srvros/desk_semantics.h) | Form and picker queries |
+| Page history and modal focus | [`desk_pages.h`](include/srvros/desk_pages.h) | [Workspace library](examples/workspace.c) and Settings popups |
+| Toolbar and nested menus | [`desk_toolbar.h`](include/srvros/desk_toolbar.h), [`desk_flyout.h`](include/srvros/desk_flyout.h) | Workspace actions and overflow |
+| Repeated child frames | [`desk_repeat.h`](include/srvros/desk_repeat.h) | Recording review switches |
+| Virtual rows, grids and selection | [`desk_collection.h`](include/srvros/desk_collection.h) | [Sound library](examples/collections.c) |
+| Routed swipe actions and refresh | [`desk_collection_view.h`](include/srvros/desk_collection_view.h), [`desk_gesture.h`](include/srvros/desk_gesture.h) | Open a recording or refresh the library |
+| Snapping pages and position markers | [`desk_carousel.h`](include/srvros/desk_carousel.h) | Recording details |
+| Exclusive radio groups | [`desk_choices.h`](include/srvros/desk_choices.h) | Showcase appearance selector |
+| Text wrapping and focus/capture routing | `desk_flow.h`, `desk_ui.h` | Files, Clock |
 | Text storage, history and editing | `desk_text.h`, `desk_edit.h` | Text |
 | Literal search and replacement | `desk_text.h`, `desk_searchbar.h` | Text |
 | Lists and sortable tables | `desk_list.h`, `desk_table.h` | Files, System, Find Files |
@@ -35,7 +57,9 @@ asynchronous browse/cancel ownership while the picker widget remains pure.
 | Prompts, dialogs and file picking | `desk_prompt.h`, `desk_dialog.h`, `desk_file_picker.h` | Text, Files, Sketch |
 | Information fields | `desk_properties.h` | Files item information |
 | Wrapped structured documents | `desk_document.h` | Help, Network Utility |
-| Images and pan/zoom | `desk_image.h` | Preview |
+| Custom drawing and invalidation | [`desk_graphics.h`](include/srvros/desk_graphics.h) | [Alder Lake trail map](examples/drawing.c) |
+| Shapes, curves and compound paths | [`desk_shapes.h`](include/srvros/desk_shapes.h), [`desk_vector.h`](include/srvros/desk_vector.h) | Trail map and [landscape](examples/landscape.c) |
+| Images and pan/zoom | [`desk_image.h`](include/srvros/desk_image.h), optional [SDL3 BMP loader](adapters/sdl3/srvrui_sdl3_image.h) | Preview and the SDL3 overlook |
 | Bitmap history, drawing and colors | `desk_bitmap.h`, `desk_paint.h`, `desk_color_panel.h` | Sketch |
 | Terminal model and view | `desk_terminal.h`, `desk_terminal_view.h` | Terminal |
 | Calendar, durations, timers and notices | `desk_calendar.h`, `desk_time_model.h`, `desk_notice.h` | Desktop, Clock |
@@ -45,6 +69,261 @@ asynchronous browse/cancel ownership while the picker widget remains pure.
 The sections below document ownership and limits for these APIs. Their headers
 are the authoritative declarations. For desktop workflows and keyboard shortcuts,
 see the [native desktop guide](https://github.com/PaulMDemers/SrvrOS/blob/main/docs/native-desktop.md).
+
+## Stacks and panels
+
+Use `desk_stack_layout` to arrange a row or column in logical pixels.
+The caller supplies separate item and output arrays. For example, a fixed
+label and a flexible field can share one row.
+
+```c
+#include <srvros/desk_layout.h>
+
+int field_row(struct desk_rect bounds, struct desk_rect frames[2]) {
+    const struct desk_layout_item items[] = {
+        {.minimum=100},
+        {.minimum=60, .preferred=160, .weight=1}
+    };
+    struct desk_stack row = {.axis=DESK_HORIZONTAL, .padding=4, .gap=8};
+    return desk_stack_layout(bounds, row, items, 2, frames, 2);
+}
+```
+
+Apply frames on success. On `DESK_LAYOUT_NO_SPACE`, retry with a compact
+arrangement. Invalid inputs return `DESK_LAYOUT_INVALID`. Both leave previous
+frames untouched. The stack satisfies minima, shares space toward preferred
+sizes, then distributes the surplus by weight. With no weights, unused space
+stays at the end. Collapsed items receive empty frames without consuming gaps.
+Keep their controls out of focus traversal by disabling them during configuration.
+
+Nest another stack in a returned rectangle or pass it to `desk_panel_configure`.
+Use the resulting `content` frame to configure children. Draw the background and
+caption with `desk_panel_draw` before drawing the controls. For custom painting,
+save the clip returned by `desk_panel_clip` and restore it with `desk_clip`.
+The flat router tests whole frames. Keep controls inside a panel or attach a
+viewport for clipped interaction. The [showcase](examples/showcase.c) uses
+`desk_two_pane_layout` to stack Notes and Collection below 700 logical pixels.
+
+## Adaptive settings form
+
+Run `showcase --settings` to try the [session-only example](examples/settings.c).
+Its grid puts each label above its field when the inner width drops below 530
+logical pixels. Fixed, automatic and weighted tracks can span up to 32 rows or
+columns per axis. Supply intrinsic widths and a line bound for wrapped text.
+The grid measures text once at the resolved width. Its returned height can
+exceed the available height. Use that extent to size a scrollable document.
+
+1. Zero-initialize a `desk_viewport` and attach it with `desk_ui_set_viewport`.
+   Keep the viewport alive while attached. Retain each unscrolled rectangle
+   relative to the content origin.
+2. On resize, call `desk_viewport_configure`, translate each rectangle with
+   `desk_viewport_place`, configure controls and call `desk_ui_layout_changed`.
+3. When layout, focus or input returns `DESK_UI_SCROLLED`, translate and
+   configure the controls again before the next input or draw. Skip
+   `desk_ui_layout_changed` for that translation so a drag stays captured.
+   On SDL3, call `srvrui_sdl3_sync_text_input` after placement.
+4. Intersect custom drawing with the viewport clip and restore the original
+   clip. `desk_ui_draw` handles the controls and scrollbars. Tab reveals focus
+   and a scrolling child passes unused wheel movement to its parent.
+
+The router still accepts 40 controls. Rebuild clients that embed `desk_ui`
+because the optional viewport pointer changes its size.
+
+To migrate a legacy MAUI Frame, follow the example's `desk_panel_configure`
+and `desk_panel_draw` calls. Enable the theme border and reserve an inset in
+the panel or pad the inner grid. The panel draws no drop shadow.
+
+The example uses `DESK_CONTROL_SWITCH` and `DESK_CONTROL_STEPPER` for keyboard
+and pointer input. The line-spacing slider stores hundredths and displays
+them through `desk_slider_to_parts`. The host supplies the phase to
+`desk_indeterminate_draw` and stops requesting animation frames when disabled.
+
+## Picker fields and modal input
+
+The [settings form](examples/settings.c) uses one caller-owned popup for
+three fields. Keep the form and popup at stable addresses. A picker holds
+a committed item ID, Gregorian date or hour and minute. The owner formats
+the field's display text. Keep item storage available for subsequent opens.
+
+1. Configure the field's button and register `DESK_CONTROL_PICKER_FIELD`
+   with a descriptive label. On `DESK_PICKER_OPEN`, open the popup and
+   call `desk_pages_open_modal` with its router.
+2. Route events only to the active UI. Pass its returned actions to
+   `desk_picker_popup_update`. For Escape, pass a nonzero cancel argument.
+   The draft stays private until confirmation. A confirmed choice yields
+   one `DESK_WIDGET_ACTIVATED` and adds `DESK_WIDGET_CHANGED` if the value
+   changed. Cancellation emits neither.
+3. When the popup field becomes null, close the modal and refresh formatted
+   values. The page stack restores focus by ID. In an SDL3 app, switch the
+   adapter to `desk_pages_ui` and resynchronize text input on each transition.
+
+`desk_pages` borrows up to 16 page routers and 8 modal routers. Each entry
+needs a unique nonzero ID. A failed push or Back at the root leaves the stack
+intact. The application creates screens and handles routes, drawing and prompts.
+
+## Pages and commands
+
+Run `showcase --pages` to try the [workspace library](examples/workspace.c).
+The library and detail page keep separate routers. The active page stores tab
+and drawer choices by ID. A modal temporarily receives all input. Closing it
+restores the previous router and its focus. Back from detail also preserves
+the list selection and scroll position. The example owns all edits and asks
+before discarding a changed draft.
+
+Use the same [command records](include/srvros/desktop_menu.h) in a toolbar,
+menu bar, popup or nested flyout. Shortcut strings are display labels. The
+application maps keys and executes commands.
+
+1. Register `desk_toolbar_init` once with stable, borrowed items. Each command
+   and the More button need a distinct nonzero router ID. Allow one registration
+   per command plus More. The toolbar accepts up to 32 commands.
+2. Call `desk_toolbar_layout` on resize, then `desk_ui_layout_changed` after
+   configuring the remaining controls. The toolbar exposes its hidden commands
+   through `overflow` and `overflow_count` in their original order.
+3. Initialize a `desk_flyout` and attach it with `desk_ui_set_flyout`. On More,
+   pass the overflow items to `desk_flyout_open`. Each submenu definition maps
+   a parent command ID to child rows. Keep definitions and rows alive while
+   open. Paths may span four levels including the root.
+4. Route input and drawing through the active `desk_ui`. While the flyout
+   owns input, suppress page shortcuts. Handle `DESK_WIDGET_ACTIVATED` once
+   using the returned command ID. An outside press dismisses the menu and
+   consumes its release. Resynchronize SDL text input after opening a flyout
+   or changing the active router.
+
+## Collections and gestures
+
+Run `showcase --collections` to browse [10,000 generated recordings](examples/collections.c).
+The example supplies 48 reusable presentation slots and space for 64 selected IDs.
+The catalog and review flags belong to the application. The number of controls
+registered with the router stays constant as the catalog grows.
+
+### Moving a list to a collection
+
+1. Zero-initialize a `desk_collection_view`. Call `desk_collection_init` on its
+   `collection` with a slot array, a selection array and the model callbacks.
+   Register the view once as `DESK_CONTROL_COLLECTION`. Set `multiple` to let
+   clicks and Space toggle selection. Enter activates the focused record.
+2. Supply a `get` callback that returns a stable 64-bit ID for each visual
+   row and column. Return zero for a missing tile. A header in column zero
+   spans the row. Call `desk_collection_view_configure` with the number of
+   visual rows including headers, the column count and a fixed row height.
+   Allow `(inner_height / row_height + 2) * columns` slots for partially
+   visible rows. The view reserves two vertical pixels for its border.
+3. Reset any per-slot state in `bind`, including on invalidation. The draw
+   callback receives a clipped frame, selection and focus. Use that frame
+   immediately. It can move during a swipe. Keep edits in the model under
+   the item ID. One slot can represent many different IDs over its lifetime.
+4. Reconfigure after sorting, filtering or changing the row count. For a
+   data change with identical geometry, `desk_collection_refresh` rebinds
+   the pool. Filtered selections survive. Call `desk_collection_forget`
+   for permanent removals. If the focused item disappears, focus moves
+   to the first available item. `desk_collection_focus` reveals an ID.
+   Visible IDs use the pool for lookup. Resolving an offscreen ID or
+   rechecking focus after a sort may scan the model.
+5. Set `action_label` to enable a trailing swipe action. Handle
+   `DESK_COLLECTION_ACTION` using `view.action_id`. Set `refresh_enabled`
+   to receive `DESK_COLLECTION_REFRESH` once per pull or F5 request.
+   Finish or cancel the work in the app and call
+   `desk_gesture_refresh_complete(&view.gesture)`. Request a repaint.
+
+The router tracks a candidate press separately until the drag direction is
+known. Continue sending held pointer motion and release even before
+`desk_ui_captured` becomes true. Model rebinding, focus loss and resizing
+invalidate active presses. The SDL3 adapter handles these transitions.
+
+### Grouped forms and paged content
+
+For legacy TableView-style settings, group ordinary controls under headings.
+Use `desk_repeat_stack` to give each repeated child a frame and configure it
+in a caller-supplied builder. The example uses this for the Review and Delivery
+switches. Keep `desk_table` for sortable data columns.
+
+Register a `desk_carousel` as `DESK_CONTROL_CAROUSEL`, supply its page drawing
+callback and configure the count. The carousel clips the current and adjacent
+pages during horizontal drags. A quarter-width drag advances one page on
+release. Left, Right, Home and End navigate by keyboard. The position markers
+follow the selected page and show at most nine positions.
+
+## Drawing and images
+
+Run the showcase with `--drawing` to edit a trail and zoom into an illustration.
+The [map callback](examples/drawing.c) uses all seven shape APIs. Configure a
+zeroed `desk_graphics` with a frame, draw callback and borrowed context.
+`desk_graphics_draw` intersects the canvas clip with the frame, calls the
+callback in canvas coordinates and restores the clip. Map pointer coordinates
+with `desk_graphics_map_point`. When the model changes, pass local damage to
+`desk_graphics_invalidate` and add the returned canvas rectangle to the
+application's damage list. Invalidate both frames when moving the view.
+
+Use logical pixels and packed RGB colors. Rectangles, independently rounded
+corners and ellipses use inside strokes. Lines, polylines, polygons and paths
+use centered strokes with butt caps. Set `filled` to paint the interior and
+`width` to zero to omit the stroke. Vector coordinates range from −32767 to
+32767 and stroke widths from 0 to 4096. Choose round, bevel or miter joins.
+Miters beyond four stroke radii fall back to bevels.
+
+Path commands specify the endpoint before any quadratic or cubic control
+points. Start each contour with `DESK_MOVE_TO`. Filling implicitly closes
+open contours under the nonzero or even-odd rule. Use `DESK_CLOSE` to stroke
+the closing edge. Supply one scratch slot per flattened point for paths,
+polylines and polygons. A curve can require many slots. On
+`DESK_VECTOR_FULL`, retry with more space. Failed calls leave pixels intact.
+
+The optional `SrvrUI::srvrui_sdl3` target supplies `srvrui_sdl3_image.h`.
+Pair one zeroed owner with one initialized image view. Load a local BMP by
+UTF-8 path or pass encoded bytes to `srvrui_sdl3_image_load_memory`. On
+success the owner releases the previous buffer and the view borrows the new
+pixels. Failure returns −1 and preserves the pixels, zoom and pan.
+
+```c
+struct desk_image view;
+struct srvrui_sdl3_image owner = {0};
+desk_image_init(&view);
+desk_image_configure(&view, (struct desk_rect){0, 0, 320, 240}, 1);
+if (srvrui_sdl3_image_load_file(&owner, &view, "overlook.bmp") == 0) {
+    /* Draw the view and route input while the owner is alive. */
+}
+srvrui_sdl3_image_destroy(&owner, &view);
+```
+
+The loader checks file size, dimensions and pixel count against the shared
+image limits. It performs synchronous local decoding and does no network I/O.
+SrvrOS Preview retains its [separate image worker](#image-view-and-folder-snapshots).
+
+## Content and semantics
+
+`desk_image_button_set` borrows immutable ARGB pixels with stride in pixels.
+An image button uses ordinary button input. Its router label names the action.
+`desk_runs_height` and `desk_runs_draw` share glyph-boundary wrapping for
+UTF-8 runs with individual fonts and colors. They honor explicit newlines.
+
+`desk_semantics_query` reads supported form controls by registration and
+returns a role, name, current value, enabled and focused state, and available
+actions. Names and text are borrowed. Disabled controls report no actions.
+Use `desk_semantics_indicator` for indeterminate progress. The optional
+[announcement adapter](adapters/sdl3/srvrui_sdl3_access.h) formats a focused
+snapshot for an application callback, a Windows MSAA client description
+or optional Windows speech. It skips edit contents.
+A full screen-reader tree and assistive action routing remain open.
+
+## SDL3 host services
+
+The [showcase](examples/showcase.c) demonstrates each adapter. Launch it with
+`--titlebar` to try a draggable Alder Lake header with window buttons. Use
+Open or Ctrl/Command+O to choose a BMP. Native decorations remain the default
+for `--drawing`. Add `--speak` for optional focus speech on Windows.
+
+- [Window chrome](adapters/sdl3/srvrui_sdl3_chrome.h) borrows the SDL host
+  and uses logical drag and exclusion rectangles. The app draws its own
+  controls, handles close requests and detaches the callback before teardown.
+- [File selection](adapters/sdl3/srvrui_sdl3_picker.h) accepts one asynchronous
+  request at a time. Poll on the main thread and load only a successful path.
+  Keep pumping events until the native dialog finishes before quitting SDL.
+- [Text input](adapters/sdl3/srvrui_sdl3.h) keeps uncommitted UTF-8 separate
+  from the document. Render the preedit overlay after controls and before
+  presentation. Rebuild consumers with the matching adapter header.
+
+These services live outside the portable widget and rendering libraries.
 
 ## Adding a native application
 
@@ -327,7 +606,7 @@ compositor uses this same control for its global UI. Drawing preserves parent
 clips and supports tiled damage; opening, changing or closing a popup damages
 only its old/new bounds and the menu bar.
 
-Applications publish up to 32 entries/four headings using `desk_app_menus` and
+On SrvrOS, applications publish up to 32 entries/four headings using `desk_app_menus` and
 service bounded nonblocking sends with `desk_app_menu_tick`. The desktop keeps
 the previous complete menu until a replacement validates. Commands include the
 snapshot revision; the runtime rejects unknown, disabled, unfocused or stale
@@ -377,8 +656,11 @@ Save/replace confirmation and verified writes remain application behavior.
 ## Checkboxes and radio choices
 
 `desk_check` shares button capture, release activation, focus, disable and
-cancellation semantics. Checkboxes toggle; radio controls select themselves and
-the application configures their peers as a group. Both integrate with `desk_ui`
+cancellation semantics. Checkboxes toggle. For exclusive selection, initialize
+`desk_radio_group` over a stable array of radio checks. Register each check
+with `desk_ui` and call `desk_radio_group_set` with its index when the router
+reports `DESK_WIDGET_CHANGED`. For manual dispatch use `desk_radio_group_event`
+instead. Use `SIZE_MAX` to clear the group. Both control types integrate with `desk_ui`
 for Tab traversal, Space/Enter activation, repeat suppression and clipped drawing.
 Settings uses them for text size, clock options and desktop color.
 
@@ -796,6 +1078,6 @@ writes actual toolkit pixels to `build/review/theme/silver.ppm`.
 
 History was extracted from SrvrOS `74d38d59`. Publish a SrvrUI commit before
 updating the OS gitlink. The standalone target is a portable subset; OS-specific
-battery, listing, file-search, menu and popup models remain in the matched OS
+battery, listing and file-search models remain in the matched OS
 build. Changes to rendering or runtime interfaces require matched integration
 revisions. SDL stays in its optional adapter and never enters the widget archive.

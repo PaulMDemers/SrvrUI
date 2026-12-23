@@ -4,7 +4,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void clear_preedit(struct srvrui_sdl3 *h) {
+    free(h->preedit); h->preedit=NULL; h->composing=0;
+    h->preedit_start=h->preedit_length=0;
+}
+
 static struct desk_control *focused_text_control(struct srvrui_sdl3 *h) {
+    if (desk_ui_flyout_active(h->ui)) return NULL;
     if (!h->ui->active || h->ui->focus < 0 || (unsigned)h->ui->focus >= h->ui->count) return NULL;
     struct desk_control *c = &h->ui->controls[h->ui->focus];
     if (c->kind == DESK_CONTROL_EDIT) {
@@ -60,23 +66,30 @@ int srvrui_sdl3_sync_text_input(struct srvrui_sdl3 *h) {
     struct desk_edit *e = focused_edit(h);
     struct desk_control *c = focused_text_control(h);
     int target = c ? h->ui->focus : -1;
-    if (target != h->text_focus) {
-        h->composing = 0;
+    if (target != h->text_focus || (c ? c->state : NULL) != h->text_state) {
+        clear_preedit(h);
         if (h->text_active) {
             if (!SDL_StopTextInput(h->window)) return -1;
             h->text_active = 0;
             h->text_focus = -1;
         }
+        h->text_state=NULL;
         if (target >= 0) {
             if (!SDL_StartTextInput(h->window)) return -1;
             h->text_active = 1;
             h->text_focus = target;
+            h->text_state=c->state;
         }
     }
     if (c) {
         struct desk_rect r = e ? desk_edit_viewport(e) :
             c->kind == DESK_CONTROL_LIST ? ((struct desk_list *)c->state)->frame :
             ((struct desk_table *)c->state)->frame;
+        if (h->ui->viewport) {
+            struct desk_rect clip=h->ui->viewport->clip;
+            r=desk_intersect(r,clip);
+            if (!r.w || !r.h) r=clip;
+        }
         float s = h->coordinate_scale;
         SDL_Rect area = {(int)(r.x*s), (int)(r.y*s), (int)(r.w*s), (int)(r.h*s)};
         if (!SDL_SetTextInputArea(h->window, &area, 0)) return -1;
@@ -96,6 +109,7 @@ int srvrui_sdl3_init(struct srvrui_sdl3 *h, SDL_Window *window, struct desk_ui *
 
 int srvrui_sdl3_set_density(struct srvrui_sdl3 *h,unsigned density) {
     if(!h || !h->window || !h->ui || resize_canvas(h,density))return -1;
+    clear_preedit(h);
     h->down=0;h->wheel_x=h->wheel_y=0;
     (void)SDL_CaptureMouse(false);
     (void)desk_ui_pointer(h->ui,(struct desk_widget_event){.type=DESK_WIDGET_CANCEL},0);
@@ -107,8 +121,61 @@ void srvrui_sdl3_destroy(struct srvrui_sdl3 *h) {
     if (h->text_active) (void)SDL_StopTextInput(h->window);
     if (h->down) (void)SDL_CaptureMouse(false);
     if (h->ui) (void)desk_ui_pointer(h->ui, (struct desk_widget_event){.type=DESK_WIDGET_CANCEL}, 0);
+    clear_preedit(h);
     free(h->pixels);
     *h = (struct srvrui_sdl3){0};
+}
+
+void srvrui_sdl3_draw_preedit(struct srvrui_sdl3 *h,const struct desk_theme *theme) {
+    if (!h || !theme || !h->preedit || !h->canvas.pixels) return;
+    struct desk_control *control=focused_text_control(h);
+    if (!control || h->text_focus!=h->ui->focus) return;
+    struct desk_edit *e=focused_edit(h);
+    struct desk_rect area=e?desk_edit_viewport(e):control->kind==DESK_CONTROL_LIST ?
+        ((struct desk_list *)control->state)->frame:((struct desk_table *)control->state)->frame;
+    const struct desk_font *font=e?e->font:theme->body;
+    if (!font) return;
+    int64_t x=area.x, y=area.y;
+    if (e) {
+        x-=e->scroll_x; y-=e->scroll_y;
+        size_t end=e->text->caret;
+        for(size_t p=0;p<end;p=desk_text_next(e->text,p)) {
+            if(e->text->data[p]=='\n') { x=area.x-(int64_t)e->scroll_x; y+=font->line_height; }
+            else if(e->text->data[p]=='\t') x+=desk_text_width(font,"    ");
+            else { size_t n=desk_text_next(e->text,p)-p; char glyph[5];
+                if(n>4) n=4;
+                memcpy(glyph,e->text->data+p,n); glyph[n]=0;
+                x+=desk_text_width(font,glyph); }
+        }
+    }
+    /* Keep the composition visible when the document caret is at the edge. */
+    int width=desk_text_width(font,h->preedit);
+    if (area.w>0 && x+width>(int64_t)area.x+area.w)
+        x=(int64_t)area.x+area.w-(width<area.w?width:area.w);
+    struct desk_rect saved=h->canvas.clip;
+    struct desk_rect clip=desk_intersect(saved,area);
+    if(h->ui->viewport) clip=desk_intersect(clip,h->ui->viewport->clip);
+    desk_clip(&h->canvas,clip);
+    const char *p=h->preedit; int index=0;
+    while(*p && x<INT32_MAX && y>=INT32_MIN && y<=INT32_MAX-font->line_height) {
+        const char *next=p; (void)desk_utf8_next(&next);
+        size_t n=(size_t)(next-p); if(n>4 || !n) break;
+        char glyph[5]; memcpy(glyph,p,n); glyph[n]=0;
+        int width=desk_text_width(font,glyph);
+        int selected=h->preedit_start>=0 && h->preedit_length>0 &&
+            index>=h->preedit_start && (int64_t)index<(int64_t)h->preedit_start+h->preedit_length;
+        if(x>=INT32_MIN && x<=INT32_MAX) {
+            struct desk_rect cell={(int32_t)x,(int32_t)y,width,font->line_height};
+            desk_fill(&h->canvas,cell,selected?theme->selected:desk_theme_field(theme));
+            desk_text(&h->canvas,font,(int32_t)x,(int32_t)y,glyph,theme->text);
+            desk_fill(&h->canvas,(struct desk_rect){(int32_t)x,(int32_t)(y+font->line_height-1),width,1},theme->accent);
+            if(index==h->preedit_start) desk_fill(&h->canvas,(struct desk_rect){(int32_t)x,(int32_t)y,1,font->line_height},theme->accent);
+        }
+        x+=width; p=next; index++;
+    }
+    if(index==h->preedit_start && x>=INT32_MIN && x<=INT32_MAX && y>=INT32_MIN && y<=INT32_MAX-font->line_height)
+        desk_fill(&h->canvas,(struct desk_rect){(int32_t)x,(int32_t)y,1,font->line_height},theme->accent);
+    h->canvas.clip=saved;
 }
 
 int srvrui_sdl3_present(struct srvrui_sdl3 *h) {
@@ -216,13 +283,15 @@ struct desk_action srvrui_sdl3_event(struct srvrui_sdl3 *h, const SDL_Event *ev)
     case SDL_EVENT_WINDOW_RESIZED: case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
     case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
         result.flags=resize_canvas(h,desk_canvas_scale(&h->canvas)) ? SRVRUI_SDL3_ERROR : SRVRUI_SDL3_LAYOUT | DESK_WIDGET_REDRAW;
+        clear_preedit(h);
         h->down=0; h->wheel_x=h->wheel_y=0;
         (void)SDL_CaptureMouse(false);
         result.flags |= desk_ui_pointer(h->ui,(struct desk_widget_event){.type=DESK_WIDGET_CANCEL},0).flags;
         break;
     case SDL_EVENT_WINDOW_EXPOSED: result.flags=DESK_WIDGET_REDRAW; break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
-        h->down=h->composing=0; h->wheel_x=h->wheel_y=0;
+        clear_preedit(h);
+        h->down=0; h->wheel_x=h->wheel_y=0;
         (void)SDL_CaptureMouse(false);
         result.flags=desk_ui_window_focus(h->ui,0) | DESK_WIDGET_REDRAW;
         break;
@@ -232,12 +301,14 @@ struct desk_action srvrui_sdl3_event(struct srvrui_sdl3 *h, const SDL_Event *ev)
     case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP:
         if (ev->button.button != SDL_BUTTON_LEFT) break;
         h->down=ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
-        if (h->down) h->composing=0;
+        int was_composing=h->down && h->composing;
+        if (was_composing) clear_preedit(h);
         result=desk_ui_pointer(h->ui,(struct desk_widget_event){.type=DESK_WIDGET_POINTER,
             .x=position(ev->button.x,h->coordinate_scale), .y=position(ev->button.y,h->coordinate_scale),
             .down=h->down,.pressed=h->down},ev->button.timestamp/1000);
+        if (was_composing) result.flags |= DESK_WIDGET_REDRAW;
         /* SDL also captures automatically while held on supported backends. */
-        (void)SDL_CaptureMouse(h->down && h->ui->capture >= 0);
+        (void)SDL_CaptureMouse(h->down && desk_ui_captured(h->ui));
         break;
     case SDL_EVENT_MOUSE_MOTION:
         /* The state in the event repairs a missed release, without activating. */
@@ -246,9 +317,12 @@ struct desk_action srvrui_sdl3_event(struct srvrui_sdl3 *h, const SDL_Event *ev)
             result=desk_ui_pointer(h->ui,(struct desk_widget_event){.type=DESK_WIDGET_CANCEL},0);
             (void)SDL_CaptureMouse(false);
         } else {
+            int captured=desk_ui_captured(h->ui);
             result=desk_ui_pointer(h->ui,(struct desk_widget_event){.type=DESK_WIDGET_POINTER,
                 .x=position(ev->motion.x,h->coordinate_scale), .y=position(ev->motion.y,h->coordinate_scale),
                 .down=h->down},ev->motion.timestamp/1000);
+            if(h->down && captured!=desk_ui_captured(h->ui))
+                (void)SDL_CaptureMouse(desk_ui_captured(h->ui));
         }
         break;
     case SDL_EVENT_MOUSE_WHEEL: {
@@ -267,22 +341,54 @@ struct desk_action srvrui_sdl3_event(struct srvrui_sdl3 *h, const SDL_Event *ev)
             .time_us=ev->key.timestamp/1000,.usage=(uint32_t)ev->key.scancode,
             .modifiers=modifiers(ev->key.mod),.flags=(ev->type==SDL_EVENT_KEY_DOWN?SRV_KEY_DOWN_EVENT:0) |
                 (ev->key.repeat?SRV_KEY_REPEAT:0)};
-        /* Physical events deliberately carry no printable codepoint. */
+        /* Image commands are physical shortcuts; text entry remains driven by
+         * committed SDL text events. Do not route shortcuts through a flyout. */
+        if (ev->type==SDL_EVENT_KEY_DOWN && h->ui->active && !desk_ui_flyout_active(h->ui) &&
+            h->ui->focus>=0 && (unsigned)h->ui->focus<h->ui->count &&
+            h->ui->controls[h->ui->focus].kind==DESK_CONTROL_IMAGE &&
+            !(ev->key.mod & (SDL_KMOD_CTRL|SDL_KMOD_ALT|SDL_KMOD_GUI))) {
+            int shift=(ev->key.mod & SDL_KMOD_SHIFT)!=0;
+            switch (ev->key.scancode) {
+            case SDL_SCANCODE_EQUALS: key.codepoint=shift?'+':'='; break;
+            case SDL_SCANCODE_MINUS: if (!shift) key.codepoint='-'; break;
+            case SDL_SCANCODE_0: if (!shift) key.codepoint='0'; break;
+            case SDL_SCANCODE_1: if (!shift) key.codepoint='1'; break;
+            case SDL_SCANCODE_KP_PLUS: if (!shift) key.codepoint='+'; break;
+            case SDL_SCANCODE_KP_MINUS: if (!shift) key.codepoint='-'; break;
+            case SDL_SCANCODE_KP_0: if (!shift) key.codepoint='0'; break;
+            case SDL_SCANCODE_KP_1: if (!shift) key.codepoint='1'; break;
+            default: break;
+            }
+        }
+        int captured=desk_ui_captured(h->ui);
         result=desk_ui_key(h->ui,&key);
+        if(h->down && captured && !desk_ui_captured(h->ui)) (void)SDL_CaptureMouse(false);
         struct desk_edit *e=focused_edit(h);
         if (e && (result.flags & (DESK_EDIT_COPY|DESK_EDIT_CUT|DESK_EDIT_PASTE)))
             result.flags |= clipboard(e,result.flags);
         break;
     }
     case SDL_EVENT_TEXT_EDITING:
-        if (focused_text_control(h)) h->composing=ev->edit.text && ev->edit.text[0];
+        if (focused_text_control(h)) {
+            const char *text=ev->edit.text;
+            char *copy=NULL;
+            if (text && *text && desk_text_utf8_valid(text,strlen(text))) {
+                size_t n=strlen(text)+1; copy=malloc(n);
+                if (!copy) { result.flags=SRVRUI_SDL3_ERROR; break; }
+                memcpy(copy,text,n);
+            }
+            clear_preedit(h); h->preedit=copy; h->composing=copy!=NULL;
+            h->preedit_start=ev->edit.start; h->preedit_length=ev->edit.length;
+            result.flags=DESK_WIDGET_REDRAW;
+        }
         break;
     case SDL_EVENT_TEXT_INPUT: {
         struct desk_edit *e=focused_edit(h);
-        h->composing=0;
+        if (h->composing) result.flags |= DESK_WIDGET_REDRAW;
+        clear_preedit(h);
         if (e) {
             result.id=h->ui->controls[h->ui->focus].id;
-            result.flags=insert_text(e,ev->text.text);
+            result.flags|=insert_text(e,ev->text.text);
         } else if (focused_text_control(h) && ev->text.text &&
                    desk_text_utf8_valid(ev->text.text,strlen(ev->text.text))) {
             const char *p=ev->text.text;

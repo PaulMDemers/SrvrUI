@@ -1,32 +1,33 @@
 /* End-to-end adapter checks: real SDL window/clipboard, synthetic SDL events. */
 #include "../adapters/sdl3/srvrui_sdl3.h"
 #include <SDL3/SDL_main.h>
+#include <srvros/desk_image.h>
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
 static struct desk_action key(struct srvrui_sdl3 *h, SDL_Scancode code, SDL_Keymod mod) {
-    SDL_Event e = {0}; e.type=SDL_EVENT_KEY_DOWN; e.key.windowID=SDL_GetWindowID(h->window);
+    SDL_Event e; SDL_zero(e); e.type=SDL_EVENT_KEY_DOWN; e.key.windowID=SDL_GetWindowID(h->window);
     e.key.scancode=code; e.key.mod=mod; return srvrui_sdl3_event(h,&e);
 }
 static struct desk_action text(struct srvrui_sdl3 *h, Uint32 type, const char *s) {
-    SDL_Event e = {0}; e.type=type;
+    SDL_Event e; SDL_zero(e); e.type=type;
     if (type==SDL_EVENT_TEXT_INPUT) { e.text.windowID=SDL_GetWindowID(h->window); e.text.text=s; }
     else { e.edit.windowID=SDL_GetWindowID(h->window); e.edit.text=s; }
     return srvrui_sdl3_event(h,&e);
 }
 static struct desk_action button(struct srvrui_sdl3 *h, Uint32 type, float x, float y) {
-    SDL_Event e = {0}; e.type=type; e.button.windowID=SDL_GetWindowID(h->window);
+    SDL_Event e; SDL_zero(e); e.type=type; e.button.windowID=SDL_GetWindowID(h->window);
     e.button.button=SDL_BUTTON_LEFT; e.button.x=x*h->coordinate_scale; e.button.y=y*h->coordinate_scale;
     return srvrui_sdl3_event(h,&e);
 }
 static struct desk_action window_event(struct srvrui_sdl3 *h, Uint32 type) {
-    SDL_Event e = {0}; e.type=type; e.window.windowID=SDL_GetWindowID(h->window);
+    SDL_Event e; SDL_zero(e); e.type=type; e.window.windowID=SDL_GetWindowID(h->window);
     return srvrui_sdl3_event(h,&e);
 }
 static struct desk_action wheel(struct srvrui_sdl3 *h, float y, SDL_MouseWheelDirection direction) {
-    SDL_Event e = {0}; e.type=SDL_EVENT_MOUSE_WHEEL; e.wheel.windowID=SDL_GetWindowID(h->window);
+    SDL_Event e; SDL_zero(e); e.type=SDL_EVENT_MOUSE_WHEEL; e.wheel.windowID=SDL_GetWindowID(h->window);
     e.wheel.mouse_x=30*h->coordinate_scale; e.wheel.mouse_y=90*h->coordinate_scale;
     e.wheel.y=y; e.wheel.direction=direction; return srvrui_sdl3_event(h,&e);
 }
@@ -57,6 +58,40 @@ int main(int argc,char **argv) {
     struct srvrui_sdl3 h; assert(!srvrui_sdl3_init(&h,w,&ui));
     assert(h.text_active);
 
+    /* Preedit is transient, clipped and painted at either backing density. */
+    for (unsigned density=1; density<=2; density++) {
+        assert(!srvrui_sdl3_set_density(&h,density));
+        SDL_Event composition; SDL_zero(composition); composition.type=SDL_EVENT_TEXT_EDITING;
+        composition.edit.windowID=SDL_GetWindowID(w); composition.edit.text="A\xc3\xa9Z";
+        composition.edit.start=1; composition.edit.length=1;
+        assert(srvrui_sdl3_event(&h,&composition).flags & DESK_WIDGET_REDRAW);
+        assert(h.composing && h.preedit && !strcmp(h.preedit,composition.edit.text));
+        assert(h.preedit_start==1 && h.preedit_length==1 && !model.length);
+        desk_fill(&h.canvas,(struct desk_rect){0,0,h.canvas.width,h.canvas.height},0x123456);
+        struct desk_rect clip={18,16,12,12}; desk_clip(&h.canvas,clip);
+        srvrui_sdl3_draw_preedit(&h,&desk_theme_silver);
+        assert(!memcmp(&h.canvas.clip,&clip,sizeof clip));
+        int changed=0;
+        for(int y=0;y<desk_canvas_pixel_height(&h.canvas);y++)
+            for(int x=0;x<desk_canvas_pixel_width(&h.canvas);x++) {
+                int inside=x>=clip.x*(int)density && x<(clip.x+clip.w)*(int)density &&
+                    y>=clip.y*(int)density && y<(clip.y+clip.h)*(int)density;
+                if(h.pixels[y*h.canvas.stride+x]!=0x123456) { assert(inside); changed++; }
+            }
+        assert(changed && !model.length);
+        desk_clip(&h.canvas,(struct desk_rect){0,0,h.canvas.width,h.canvas.height});
+        assert(text(&h,SDL_EVENT_TEXT_EDITING,"").flags & DESK_WIDGET_REDRAW);
+        assert(!h.preedit && !h.composing);
+        text(&h,SDL_EVENT_TEXT_EDITING,"pending");
+        assert(window_event(&h,SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED).flags & SRVRUI_SDL3_LAYOUT);
+        assert(!h.preedit && !h.composing && !model.length);
+        text(&h,SDL_EVENT_TEXT_EDITING,"pending");
+        assert(window_event(&h,SDL_EVENT_WINDOW_FOCUS_LOST).flags & DESK_WIDGET_REDRAW);
+        assert(!h.preedit && !h.composing && !model.length);
+        window_event(&h,SDL_EVENT_WINDOW_FOCUS_GAINED);
+    }
+    assert(!srvrui_sdl3_set_density(&h,1));
+
     key(&h,SDL_SCANCODE_A,SDL_KMOD_NONE); assert(!strcmp(model.data,""));
     text(&h,SDL_EVENT_TEXT_INPUT,"a"); assert(!strcmp(model.data,"a"));
     text(&h,SDL_EVENT_TEXT_EDITING,"\xc2\xb4"); assert(h.composing);
@@ -64,6 +99,30 @@ int main(int argc,char **argv) {
     text(&h,SDL_EVENT_TEXT_EDITING,"");
     text(&h,SDL_EVENT_TEXT_INPUT,"\xc3\xa9"); assert(!strcmp(model.data,"a\xc3\xa9"));
     assert(!h.composing);
+
+    {
+        struct desk_flyout flyout;
+        const struct desk_menu_item commands[]={{.id=42,.label="Command"}};
+        struct desk_rect bounds={0,0,240,200};
+        desk_flyout_init(&flyout); desk_ui_set_flyout(&ui,&flyout);
+        assert(!desk_flyout_open(&flyout,commands,1,0,0,20,40,bounds,&desk_font_16,1));
+        assert(!srvrui_sdl3_sync_text_input(&h) && !h.text_active);
+        text(&h,SDL_EVENT_TEXT_INPUT,"ignored");
+        assert(!strcmp(model.data,"a\xc3\xa9"));
+        key(&h,SDL_SCANCODE_ESCAPE,SDL_KMOD_NONE);
+        assert(!desk_flyout_active(&flyout) && h.text_active && ui.focus==0);
+        assert(!desk_flyout_open(&flyout,commands,1,0,0,20,40,bounds,&desk_font_16,1));
+        assert(!srvrui_sdl3_sync_text_input(&h) && !h.text_active);
+        window_event(&h,SDL_EVENT_WINDOW_FOCUS_LOST);
+        assert(!desk_flyout_active(&flyout) && !h.text_active);
+        window_event(&h,SDL_EVENT_WINDOW_FOCUS_GAINED);
+        assert(h.text_active && ui.focus==0);
+        assert(!desk_flyout_open(&flyout,commands,1,0,0,20,40,bounds,&desk_font_16,1));
+        assert(!srvrui_sdl3_sync_text_input(&h) && !h.text_active);
+        assert(window_event(&h,SDL_EVENT_WINDOW_RESIZED).flags & SRVRUI_SDL3_LAYOUT);
+        assert(!desk_flyout_active(&flyout) && h.text_active && ui.focus==0);
+        desk_ui_set_flyout(&ui,0);
+    }
 
     key(&h,SDL_SCANCODE_A,SDL_KMOD_GUI); assert(model.anchor!=model.caret);
     key(&h,SDL_SCANCODE_C,SDL_KMOD_GUI); char *copied=SDL_GetClipboardText();
@@ -90,7 +149,7 @@ int main(int argc,char **argv) {
     window_event(&h,SDL_EVENT_WINDOW_FOCUS_LOST); assert(!b.armed && ui.capture==-1 && !h.down);
     window_event(&h,SDL_EVENT_WINDOW_FOCUS_GAINED);
     button(&h,SDL_EVENT_MOUSE_BUTTON_DOWN,20,55); assert(b.armed);
-    SDL_Event motion={0}; motion.type=SDL_EVENT_MOUSE_MOTION; motion.motion.windowID=SDL_GetWindowID(w);
+    SDL_Event motion; SDL_zero(motion); motion.type=SDL_EVENT_MOUSE_MOTION; motion.motion.windowID=SDL_GetWindowID(w);
     motion.motion.x=20; motion.motion.y=55; motion.motion.state=0;
     assert(!(srvrui_sdl3_event(&h,&motion).flags & DESK_WIDGET_ACTIVATED)); assert(!b.armed && ui.capture==-1 && !h.down);
 
@@ -123,10 +182,39 @@ int main(int argc,char **argv) {
     window_event(&h,SDL_EVENT_WINDOW_FOCUS_GAINED);
     assert(h.text_active && h.text_focus==3);
     desk_ui_focus(&ui,1); assert(!srvrui_sdl3_sync_text_input(&h));
-    SDL_Event foreign={0}; foreign.type=SDL_EVENT_TEXT_INPUT; foreign.text.windowID=SDL_GetWindowID(w)+1; foreign.text.text="bad";
+    SDL_Event foreign; SDL_zero(foreign); foreign.type=SDL_EVENT_TEXT_INPUT; foreign.text.windowID=SDL_GetWindowID(w)+1; foreign.text.text="bad";
     assert(!srvrui_sdl3_event(&h,&foreign).flags); assert(!strcmp(model.data,"a\xc3\xa9"));
     foreign=(SDL_Event){0}; foreign.type=SDL_EVENT_WINDOW_FOCUS_LOST; foreign.window.windowID=SDL_GetWindowID(w)+1;
     assert(!srvrui_sdl3_event(&h,&foreign).flags && ui.active);
+
+    {
+        struct desk_image image; uint32_t pixels[4]={0};
+        struct desk_flyout flyout;
+        const struct desk_menu_item commands[]={{.id=42,.label="Command"}};
+        desk_image_init(&image); assert(!desk_image_set(&image,pixels,2,2));
+        desk_image_configure(&image,(struct desk_rect){0,0,20,20},1);
+        assert(!desk_ui_add(&ui,5,DESK_CONTROL_IMAGE,&image,"image"));
+        desk_ui_focus(&ui,5); assert(!srvrui_sdl3_sync_text_input(&h));
+        key(&h,SDL_SCANCODE_EQUALS,SDL_KMOD_SHIFT); assert(image.scale==131072);
+        key(&h,SDL_SCANCODE_KP_MINUS,SDL_KMOD_NONE); assert(image.scale==65536);
+        key(&h,SDL_SCANCODE_KP_PLUS,SDL_KMOD_NONE); assert(image.scale==131072);
+        key(&h,SDL_SCANCODE_1,SDL_KMOD_NONE); assert(image.scale==65536 && !image.fit);
+        key(&h,SDL_SCANCODE_KP_0,SDL_KMOD_NONE); assert(image.fit);
+        key(&h,SDL_SCANCODE_KP_1,SDL_KMOD_NONE); assert(!image.fit);
+        key(&h,SDL_SCANCODE_0,SDL_KMOD_NONE); assert(image.fit);
+        key(&h,SDL_SCANCODE_EQUALS,SDL_KMOD_CTRL); assert(image.scale==65536);
+        SDL_Event other; SDL_zero(other); other.type=SDL_EVENT_KEY_DOWN;
+        other.key.windowID=SDL_GetWindowID(w)+1; other.key.scancode=SDL_SCANCODE_EQUALS;
+        srvrui_sdl3_event(&h,&other); assert(image.scale==65536);
+        desk_flyout_init(&flyout); desk_ui_set_flyout(&ui,&flyout);
+        assert(!desk_flyout_open(&flyout,commands,1,0,0,20,40,(struct desk_rect){0,0,240,200},&desk_font_16,1));
+        key(&h,SDL_SCANCODE_EQUALS,SDL_KMOD_NONE); assert(image.scale==65536);
+        key(&h,SDL_SCANCODE_ESCAPE,SDL_KMOD_NONE); desk_ui_set_flyout(&ui,0);
+        desk_ui_focus(&ui,1); assert(!srvrui_sdl3_sync_text_input(&h));
+        key(&h,SDL_SCANCODE_EQUALS,SDL_KMOD_NONE); assert(!strcmp(model.data,"a\xc3\xa9"));
+        /* Remove the temporary control before its stack state goes away. */
+        ui.count--;
+    }
 
     int logical_width=h.canvas.width,logical_height=h.canvas.height;
     size_t kept_length=model.length,kept_caret=model.caret;
