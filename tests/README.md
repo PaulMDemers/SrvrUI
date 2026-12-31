@@ -1,5 +1,16 @@
 # Standalone regression provenance
 
+The desktop listing and search decoders depend on the matching SrvrOS
+worker headers. Run `make test-widgets test-file-search test-desktop-chooser`
+from the OS checkout. Check equal inodes on different devices, two names
+for the same pair and missing identity fields. Row keys serve selection
+only. Callers retain the original device and inode for file operations.
+
+On Dec 31, 2026 all 34 Linux core CTest cases and the matching SrvrOS
+desktop suite passed with local changes over UI `7ddcbd3e60e`, OS
+`1e15e25987f` and Apps `ad5f2b90788`, ports `5e4a4205183`.
+The guest checks covered file transfers, chooser navigation and search.
+
 The widget, text, editor, UI-router and theme fixtures and archive-boundary
 checker originate in SrvrOS `e376669c` under `tools/`. They run the actual core
 sources in this standalone package, not mock controls. Keep matching behavioral

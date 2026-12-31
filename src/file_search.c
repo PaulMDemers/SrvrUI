@@ -58,7 +58,7 @@ int desk_file_search_decode_mode(struct desk_search_header *header,struct desk_s
         struct desk_search_entry e;memcpy(&e,bytes+i*sizeof(e),sizeof(e));
         if(!memchr(e.path,0,sizeof(e.path)) || !desk_file_search_path_valid(e.path) || !desk_file_search_under(e.path,root) ||
            (mode==DESK_SEARCH_NAME && !desk_file_search_matches(e.path,query)) ||
-           (mode==DESK_SEARCH_CONTENTS && e.size>DESK_SEARCH_CONTENT_FILE_BYTES) || e.reserved || !e.inode || e.directory>1 ||
+           (mode==DESK_SEARCH_CONTENTS && e.size>DESK_SEARCH_CONTENT_FILE_BYTES) || e.reserved || !e.device || !e.inode || e.directory>1 ||
            (kind==1 && e.directory) || (kind==2 && !e.directory)) return -1;
         for(unsigned j=0;j<i;j++) { struct desk_search_entry previous;memcpy(&previous,bytes+j*sizeof(e),sizeof(e));if(!strcmp(e.path,previous.path)) return -1; }
     }
